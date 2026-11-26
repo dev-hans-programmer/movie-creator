@@ -1,0 +1,53 @@
+name: Backend CI
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: movie_creator
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: movie_creator_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd 'pg_isready -U movie_creator -d movie_creator_test'
+          --health-interval 3s --health-timeout 2s --health-retries 15
+    env:
+      MOVIE_CREATOR_ENVIRONMENT: testing
+      MOVIE_CREATOR_DATABASE_URL: postgresql+asyncpg://movie_creator:ci-only@127.0.0.1:5432/movie_creator_test
+      MOVIE_CREATOR_TEST_DATABASE_URL: postgresql+asyncpg://movie_creator:ci-only@127.0.0.1:5432/movie_creator_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install uv and dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/uv"
+          "$RUNNER_TEMP/uv/bin/pip" install uv==0.9.11
+          echo "$RUNNER_TEMP/uv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/uv/bin/uv" python install 3.13
+          if [ ! -f uv.lock ]; then "$RUNNER_TEMP/uv/bin/uv" lock; fi
+          "$RUNNER_TEMP/uv/bin/uv" sync --locked
+      - run: make lint typecheck
+      - name: Unit tests
+        run: uv run --locked pytest tests/unit
+      - name: Migration and integration tests
+        run: |
+          uv run --locked alembic upgrade head
+          uv run --locked alembic check
+          uv run --locked pytest tests/api tests/integration
+      - name: Audit runtime dependencies
+        run: |
+          uv export --locked --no-dev --no-emit-project --output-file "$RUNNER_TEMP/runtime.txt"
+          uvx --from pip-audit==2.9.0 pip-audit --require-hashes --disable-pip -r "$RUNNER_TEMP/runtime.txt"
+      - name: Build and smoke-test container
+        run: |
+          docker build --tag movie-creator:ci .
+          docker run --rm -d --name movie-creator-ci -p 127.0.0.1:8000:8000 movie-creator:ci
+          trap 'docker logs movie-creator-ci; docker stop movie-creator-ci' EXIT
+          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:8000/livez

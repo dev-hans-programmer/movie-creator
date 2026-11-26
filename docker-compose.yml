@@ -1,0 +1,38 @@
+x-app: &app
+  image: movie-creator:local
+  build: .
+  environment:
+    MOVIE_CREATOR_ENVIRONMENT: development
+    MOVIE_CREATOR_DATABASE_URL: postgresql+asyncpg://movie_creator:local-only@db:5432/movie_creator
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: movie_creator
+      POSTGRES_PASSWORD: local-only
+      POSTGRES_DB: movie_creator
+    volumes:
+      - movie-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U movie_creator -d movie_creator']
+      interval: 3s
+      timeout: 2s
+      retries: 15
+  migrate:
+    <<: *app
+    command: [alembic, upgrade, head]
+    depends_on:
+      db:
+        condition: service_healthy
+  api:
+    <<: *app
+    ports:
+      - '127.0.0.1:8000:8000'
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 25s
+
+volumes:
+  movie-data:

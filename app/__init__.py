@@ -1,0 +1,1 @@
+"""Movie Creator modular monolith."""
